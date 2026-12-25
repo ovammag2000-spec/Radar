@@ -2,7 +2,6 @@ package ru.radar
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -44,7 +43,7 @@ class MainActivity : Activity() {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             wm.scanResults.forEach { s: ScanResult ->
                 val name = if (s.SSID.isEmpty()) "👻 скрытая сеть" else s.SSID
-                devices[s.BSSID] = Device(name, s.BSSID, "📶 Wi-Fi к.${s.frequency}", s.level)
+                devices[s.BSSID] = Device(name, s.BSSID, "📶 Wi-Fi", s.level)
             }
             render()
         }
@@ -79,7 +78,7 @@ class MainActivity : Activity() {
                 override fun onScanResult(t: Int, r: android.bluetooth.ScanResult) {
                     runOnUiThread {
                         val name = r.device?.name ?: r.scanRecord?.deviceName ?: "без имени"
-                        devices[r.device?.address ?: r.mac] = Device(name, r.mac, "🔵 BT/BLE", r.rssi)
+                        devices[r.mac] = Device(name, r.mac, "🔵 BT/BLE", r.rssi)
                         render()
                     }
                 }
