@@ -1,89 +1,138 @@
 package ru.radar
 
 import android.Manifest
-import android.app.Activity
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.wifi.ScanResult
+import android.net.wifi.ScanResult as WifiScanResult
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.widget.*
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import kotlin.math.pow
 
-data class Device(val name: String, val mac: String, val type: String, val rssi: Int)
+class MainActivity : AppCompatActivity() {
 
-class MainActivity : Activity() {
-    private lateinit var list: LinearLayout
-    private lateinit var status: TextView
-    private val devices = mutableMapOf<String, Device>()
+    private lateinit var output: TextView
+    private lateinit var scroll: ScrollView
+    private var wifiManager: WifiManager? = null
+    private var bleScanner: android.bluetooth.le.BluetoothLeScanner? = null
 
-    private fun dist(rssi: Int): String {
-        val d = 10.0.pow((-40 - rssi) / 27.0)
-        return if (d > 100) ">100 м" else String.format("%.1f м", d)
-    }
+    private data class Device(
+        val name: String,
+        val mac: String,
+        val type: String,
+        val rssi: Int
+    )
 
-    private fun render() {
-        list.removeAllViews()
-        devices.values.sortedByDescending { it.rssi }.forEach { d ->
-            val tv = TextView(this)
-            tv.text = "${d.type}  ${d.name}\n${d.mac}   ${d.rssi} dBm   ≈${dist(d.rssi)}"
-            tv.textSize = 15f; tv.setPadding(16, 12, 16, 12)
-            list.addView(tv)
-        }
-        status.text = "Найдено: ${devices.size}"
-    }
+    private val devices = mutableListOf<Device>()
 
     private val wifiReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            wm.scanResults.forEach { s: ScanResult ->
-                val name = if (s.SSID.isEmpty()) "👻 скрытая сеть" else s.SSID
-                devices[s.BSSID] = Device(name, s.BSSID, "📶 Wi-Fi", s.level)
-            }
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val results = wifiManager?.scanResults ?: return
+            for (r in results) addDevice(r.SSID.ifBlank { "(скрытая)" }, r.BSSID, "Wi-Fi", r.level)
             render()
         }
     }
 
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        val root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL
-        val btn = Button(this); btn.text = "СКАНИРОВАТЬ"
-        status = TextView(this); status.textSize = 18f; status.setPadding(16, 16, 16, 16)
-        val scroll = ScrollView(this)
-        list = LinearLayout(this); list.orientation = LinearLayout.VERTICAL
-        scroll.addView(list)
-        root.addView(btn); root.addView(status); root.addView(scroll)
-        setContentView(root)
-
-        val perms = listOf(Manifest.permission.ACCESS_FINE_LOCATION) +
-            (if (Build.VERSION.SDK_INT >= 31) listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT) else emptyList())
-        requestPermissions(perms.toTypedArray(), 1)
-
-        btn.setOnClickListener { scan() }
-        registerReceiver(wifiReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
+    private val bleCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val name = result.scanRecord?.deviceName
+                ?: result.scanRecord?.serviceUuids?.firstOrNull()?.uuid?.toString()
+                ?: "(без имени)"
+            addDevice(name, result.device.address, "BLE", result.rssi)
+            render()
+        }
     }
 
-    private fun scan() {
-        status.text = "Сканирую..."
-        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        wm.startScan()
-        val bt = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-        if (bt != null && bt.isEnabled && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED) {
-            bt.bluetoothLeScanner?.startScan(null, object : android.bluetooth.BluetoothScanCallback() {
-                override fun onScanResult(t: Int, r: android.bluetooth.ScanResult) {
-                    runOnUiThread {
-                        val name = r.device?.name ?: r.scanRecord?.deviceName ?: "без имени"
-                        devices[r.mac] = Device(name, r.mac, "🔵 BT/BLE", r.rssi)
-                        render()
-                    }
-                }
-            })
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        scroll = ScrollView(this)
+        output = TextView(this).apply {
+            setPadding(32, 48, 32, 48)
+            textSize = 14f
+            setTextIsSelectable(true)
         }
-        list.postDelayed({ status.text = "Готово. Нажми ещё раз для обновления." }, 8000)
+        scroll.addView(output)
+        setContentView(scroll)
+
+        wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val adapter: BluetoothAdapter? = btManager.adapter
+        bleScanner = adapter?.bluetoothLeScanner
+
+        val perms = mutableListOf<String>()
+        perms += Manifest.permission.ACCESS_FINE_LOCATION
+        if (Build.VERSION.SDK_INT >= 31) {
+            perms += Manifest.permission.BLUETOOTH_SCAN
+            perms += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.NEARBY_WIFI_DEVICES
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
+        }
+
+        registerReceiver(wifiReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
+        startScans()
+    }
+
+    private fun startScans() {
+        @SuppressLint("MissingPermission")
+        wifiManager?.startScan()
+        @SuppressLint("MissingPermission")
+        bleScanner?.startScan(
+            null,
+            ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
+            bleCallback
+        )
+    }
+
+    private fun addDevice(name: String, mac: String, type: String, rssi: Int) {
+        val key = type + mac
+        devices.removeAll { it.type == type && it.mac == mac }
+        devices.add(Device(name, mac, type, rssi))
+    }
+
+    private fun distanceMeters(rssi: Int): Double {
+        return 10.0.pow((-40 - rssi) / 27.0)
+    }
+
+    private fun render() {
+        val sorted = devices.sortedByDescending { it.rssi }
+        val sb = StringBuilder()
+        sb.appendLine("Устройств найдено: ${sorted.size}")
+        sb.appendLine("Радиус ~100 м, сортировка по сигналу")
+        sb.appendLine("──────────────────────────")
+        for (d in sorted) {
+            val dist = distanceMeters(d.rssi)
+            val distText = if (dist < 1) "${(dist * 100).toInt()} см" else String.format("%.1f м", dist)
+            sb.appendLine("${d.name}")
+            sb.appendLine("  ${d.type}  ${d.mac}")
+            sb.appendLine("  сигнал ${d.rssi} dBm, ~$distText")
+            sb.appendLine()
+        }
+        output.text = sb.toString()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try { unregisterReceiver(wifiReceiver) } catch (_: Exception) {}
+        @SuppressLint("MissingPermission")
+        bleScanner?.stopScan(bleCallback)
     }
 }
